@@ -49,7 +49,7 @@ const calculateDistance = (lat1, lon1, lat2, lon2) => {
 };
 
 const StationCard = ({ station, isSelected, onSelect }) => {
-  const isAvailable = station.is_active === 1;
+  const isAvailable = station.is_active == null ? true : station.is_active === 1;
   const hasCoordinates = station.station_lat && station.station_long;
 
   return (
@@ -143,17 +143,19 @@ const StationCard = ({ station, isSelected, onSelect }) => {
       </View>
 
       {/* Additional Info */}
-      <View style={styles.additionalInfo}>
-        <View style={styles.infoItem}>
-          <Ionicons name="barcode-outline" size={14} color="#9CA3AF" />
-          <Text style={styles.infoText}>{station.serial_number}</Text>
+      {!!station.serial_number && (
+        <View style={styles.additionalInfo}>
+          <View style={styles.infoItem}>
+            <Ionicons name="barcode-outline" size={14} color="#9CA3AF" />
+            <Text style={styles.infoText}>{station.serial_number}</Text>
+          </View>
         </View>
-      </View>
+      )}
     </TouchableOpacity>
   );
 };
 
-export default function SpecificStation({ visible, onClose, onConfirm, onClear, productId = "", clearStationAction }) {
+export default function SpecificStation({ visible, onClose, onConfirm, onClear, productId = "", clearStationAction, isList = false }) {
   const { userInfo, userDetails, userLocation } = useContext(AuthContext);
   const [stationLists, setStationLists] = useState([]);
   const [selectedStation, setSelectedStation] = useState(null);
@@ -208,9 +210,9 @@ export default function SpecificStation({ visible, onClose, onConfirm, onClear, 
     if (searchQuery.trim()) {
       const query = searchQuery.toLowerCase().trim();
       stations = stations.filter(station =>
-        station.station_name.toLowerCase().includes(query) ||
-        station.station_address.toLowerCase().includes(query) ||
-        station.serial_number.toLowerCase().includes(query)
+        (station.station_name || "").toLowerCase().includes(query) ||
+        (station.station_address || "").toLowerCase().includes(query) ||
+        (station.serial_number || "").toLowerCase().includes(query)
       );
     }
 
@@ -233,13 +235,13 @@ export default function SpecificStation({ visible, onClose, onConfirm, onClear, 
   }, [processedStations, sortBy, searchQuery]);
 
   const availableStationsCount = useMemo(() => {
-    return stationLists.filter(s => s.is_active === 1).length;
+    return stationLists.filter(s => s.is_active == null || s.is_active === 1).length;
   }, [stationLists]);
 
   const getStationLists = useCallback(async () => {
     try {
       setLoading(true);
-      const result = await GetStationsLists(userInfo.token, searchQuery, productId, false);
+      const result = await GetStationsLists(userInfo.token, searchQuery, productId, isList);
 
       console.log("Stations fetched:", result.success ? "Success" : "Failed", result.data?.length || 0);
 
@@ -254,7 +256,7 @@ export default function SpecificStation({ visible, onClose, onConfirm, onClear, 
     } finally {
       setLoading(false);
     }
-  }, [userInfo.token, searchQuery, productId]);
+  }, [userInfo.token, searchQuery, productId, isList]);
 
   useEffect(() => {
     if (visible) {

@@ -1,4 +1,4 @@
-import React, { useContext, useMemo, useRef, useState } from "react";
+import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
     View,
     Text,
@@ -16,7 +16,9 @@ import Svg, { G, Path, Circle, Polygon, Rect, Text as SvgText } from "react-nati
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { AuthContext } from "../../context/AuthContext";
+import { PointsDetailContext } from "../../context/PointsDetails";
 import { BASE_URL, processResponse } from "../../config";
+import SpecificStation from "./redemption/SpecificStation";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -105,15 +107,14 @@ function GiftGlyph({ cx, cy, color }) {
 
 function normalizeSegments(raw) {
     return (Array.isArray(raw) ? raw : []).map((s, i) => ({
-        id: s?.id ?? i, // React key only
-        serverId: s?.id ?? null, // real id from the API, if present
+        id: s?.id ?? i,
+        serverId: s?.id ?? null,
         label: String(s?.label ?? s?.name ?? "").trim() || `Prize ${i + 1}`,
         color: s?.color || FALLBACK_COLORS[i % FALLBACK_COLORS.length],
     }));
 }
 
-// The server picks the winner (weights + max_wins) and records the claim.
-async function requestSpin(campaign, token) {
+async function requestSpin(campaign, token, stationId) {
     const res = await fetch(`${BASE_URL}customer/spin-the-wheel`, {
         method: "POST",
         headers: {
@@ -121,8 +122,11 @@ async function requestSpin(campaign, token) {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ campaign_id: campaign.id }),
-
+        body: JSON.stringify({
+            campaign_id: campaign.id,
+            transaction_id: null,
+            station_id: stationId,
+        }),
     }).then(processResponse);
 
     const body = res?.data;
@@ -130,15 +134,13 @@ async function requestSpin(campaign, token) {
     console.log("Spin Response:", JSON.stringify(body, null, 2));
 
     if (!body?.success) {
-        throw new Error(body?.reason?.message || body?.message || "Failed to spin the wheel.");
+        throw new Error(body?.reason?.message || body?.message || "Request failed");
     }
     return body.data ?? {};
 }
 
-// The server returns the winner in `data.segment`. The campaigns list has no
-// segment ids yet, so this falls back to matching on the label.
 function findWinnerIndex(segments, result) {
-    const won = result?.segment;
+    const won = result?.reward?.segment ?? result?.segment;
     if (!won) return -1;
 
     if (won.id != null) {
@@ -154,6 +156,7 @@ function findWinnerIndex(segments, result) {
 
 export default function SpinTheWheelScreen({ navigation, route }) {
     const { userInfo } = useContext(AuthContext);
+    const { refreshPoints } = useContext(PointsDetailContext);
     const campaign = route.params?.campaign ?? null;
     const segments = useMemo(() => normalizeSegments(campaign?.segments), [campaign]);
     const n = segments.length;
@@ -169,6 +172,9 @@ export default function SpinTheWheelScreen({ navigation, route }) {
     const [spinning, setSpinning] = useState(false);
     const [hasSpun, setHasSpun] = useState(false);
     const [winner, setWinner] = useState(null);
+    const [spinResult, setSpinResult] = useState(null);
+    const [station, setStation] = useState(null);
+    const [showStationModal, setShowStationModal] = useState(false);
 
     const rotation = useRef(new Animated.Value(0)).current;
     const rotationRef = useRef(0);
@@ -182,8 +188,23 @@ export default function SpinTheWheelScreen({ navigation, route }) {
 
     const remaining = campaign?.remaining_claims ?? 0;
     const canSpin = remaining > 0 && n > 0 && !hasSpun;
-    const spinsLabel =
-        remaining <= 0 ? "No spins left" : remaining === 1 ? "One spin available" : `${remaining} spins available`;
+    const spinsLabel = remaining <= 0 ? "No spins left" : remaining === 1 ? "One spin available" : `${remaining} spins available`;
+
+    // Step 1: ask for a station as soon as the screen opens
+    useEffect(() => {
+        if (canSpin) setShowStationModal(true);
+    }, []);
+
+    const handleStationConfirm = ({ station: picked }) => {
+        setStation(picked);
+    };
+
+    // Reward helpers (points never show a coupon code)
+    const actualReward = spinResult?.reward?.actualReward;
+    const isPointsReward = actualReward?.type === "points";
+    const couponCode = !isPointsReward ? spinResult?.coupon?.code : null;
+
+    
 
     const spinTo = (index) =>
         new Promise((resolve) => {
@@ -208,21 +229,34 @@ export default function SpinTheWheelScreen({ navigation, route }) {
 
     const handleSpin = async () => {
         if (!canSpin || spinning) return;
+
+        // Step 2: no station yet → open the picker instead of spinning
+        if (!station) {
+            setShowStationModal(true);
+            return;
+        }
+
         setSpinning(true);
         try {
-            const result = await requestSpin(campaign, userInfo?.token);
-            const index = findWinnerIndex(segments, result);
-            if (index < 0) {
-                throw new Error("Your spin was recorded, but we couldn't show the prize. Please check your rewards.");
-            }
+            const result = await requestSpin(campaign, userInfo?.token, station.id);
+            const reward = result?.reward;
 
-            await spinTo(index);
-            setWinner(segments[index]);
+            // Animation only: land on the matching slice, or any slice if none matches.
+            const index = findWinnerIndex(segments, result);
+            await spinTo(index >= 0 ? index : Math.floor(Math.random() * n));
+
+            // What's displayed comes from the backend response.
+            setWinner({
+                label: reward?.details?.prizeLabel ?? reward?.segment?.label ?? "",
+                color: reward?.segment?.color,
+            });
+            setSpinResult(result);
             setHasSpun(true);
+            refreshPoints?.();
             Animated.spring(confetti, { toValue: 1, friction: 6, useNativeDriver: true }).start();
         } catch (error) {
             console.error("Spin error:", error);
-            Alert.alert("Spin failed", error?.message || "Something went wrong. Please try again.");
+            Alert.alert("Spin failed", error?.message || "Request failed");
         } finally {
             setSpinning(false);
         }
@@ -266,9 +300,30 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                             <Text style={styles.emptySubtext}>No prizes have been set up.</Text>
                         </View>
                     ) : (
-                        <>
-                            {/* Wheel */}
-                            <View style={styles.wheelArea}>
+                            <>
+                                {/* Selected station */}
+                                <TouchableOpacity
+                                    style={styles.stationCard}
+                                    activeOpacity={0.8}
+                                    disabled={spinning || hasSpun}
+                                    onPress={() => setShowStationModal(true)}
+                                >
+                                    <View style={[styles.stationIcon, station && styles.stationIconActive]}>
+                                        <Ionicons name="location" size={scale(20)} color={station ? "#E0B820" : "#9CA3AF"} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.stationLabel}>Claim at station</Text>
+                                        <Text style={styles.stationName} numberOfLines={1}>
+                                            {station ? station.station_name : "Tap to select a station"}
+                                        </Text>
+                                    </View>
+                                    {!hasSpun && (
+                                        <Ionicons name="chevron-forward" size={scale(18)} color="#9CA3AF" />
+                                    )}
+                                </TouchableOpacity>
+
+                                {/* Wheel */}
+                                <View style={styles.wheelArea}>
                                 <View style={styles.wheelOuter}>
                                     {/* Gold rim */}
                                     <LinearGradient
@@ -317,7 +372,7 @@ export default function SpinTheWheelScreen({ navigation, route }) {
 
                                                         {tangential ? (
                                                             <G rotation={lower ? mid - 90 : mid + 90} origin={`${CX}, ${CY}`}>
-                                                                <GiftGlyph cx={CX} cy={textY - fontSize - 6} color={textColor} />
+                                                                {/* <GiftGlyph cx={CX} cy={textY - fontSize - 6} color={textColor} /> */}
                                                                 <SvgText
                                                                     x={CX}
                                                                     y={textY}
@@ -413,10 +468,33 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                                             <Text style={styles.resultLabel}>You won</Text>
                                             <View style={styles.resultLine} />
                                         </View>
-                                        <Text style={styles.resultPrize} numberOfLines={2}>
-                                            {winner.label}
-                                        </Text>
-                                    </View>
+                                            <Text style={styles.resultPrize} numberOfLines={2}>
+                                                {winner.label}
+                                            </Text>
+
+                                            {isPointsReward ? (
+                                                <View style={styles.pointsInfo}>
+                                                    <Text style={styles.pointsInfoText}>
+                                                        +{actualReward.amount} points added to your account
+                                                    </Text>
+                                                    {actualReward.newBalance != null && (
+                                                        <Text style={styles.pointsInfoSub}>
+                                                            New balance: {Number(actualReward.newBalance).toLocaleString()} pts
+                                                        </Text>
+                                                    )}
+                                                </View>
+                                            ) : couponCode ? (
+                                                <View style={styles.couponBox}>
+                                                    <Text style={styles.couponLabel}>COUPON CODE</Text>
+                                                    <Text style={styles.couponCode} selectable>{couponCode}</Text>
+                                                    {station && (
+                                                        <Text style={styles.couponHint} numberOfLines={2}>
+                                                            Present this code at {station.station_name}
+                                                        </Text>
+                                                    )}
+                                                </View>
+                                            ) : null}
+                                        </View>
 
                                     <View style={styles.actionWrap}>
                                         <TouchableOpacity activeOpacity={0.85} onPress={handleViewReward} style={styles.ctaWrap}>
@@ -450,7 +528,7 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                                                 <ActivityIndicator size="small" color="#F5D45E" />
                                             ) : (
                                                 <>
-                                                    <Text style={styles.ctaText}>SPIN NOW</Text>
+                                                                <Text style={styles.ctaText}>{station ? "SPIN NOW" : "SELECT STATION"}</Text>
                                                     <Ionicons name="chevron-forward" size={scale(20)} color="#FFF" style={styles.ctaChevron} />
                                                 </>
                                             )}
@@ -467,6 +545,13 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                     )}
                 </ScrollView>
             </View>
+
+            <SpecificStation
+                visible={showStationModal}
+                onClose={() => setShowStationModal(false)}
+                onConfirm={handleStationConfirm}
+                isList
+            />
         </View>
     );
 }
@@ -510,7 +595,7 @@ const styles = StyleSheet.create({
         backgroundColor: "rgba(224,184,32,0.08)",
     },
     scrollContent: {
-        paddingBottom: 100,
+        paddingBottom: 160,
     },
     headerSection: {
         alignItems: "center",
@@ -619,6 +704,78 @@ const styles = StyleSheet.create({
         letterSpacing: 0.5,
         marginTop: 1,
     },
+
+    // ── Station ──
+    stationCard: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: scale(12),
+        marginHorizontal: scale(20),
+        marginTop: scale(18),
+        padding: scale(14),
+        backgroundColor: "#FFF",
+        borderRadius: scale(16),
+        borderWidth: 1.5,
+        borderColor: "#F6EFD2",
+    },
+    stationIcon: {
+        width: scale(40),
+        height: scale(40),
+        borderRadius: scale(20),
+        backgroundColor: "#F3F4F6",
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    stationIconActive: { backgroundColor: "#FFF6D6" },
+    stationLabel: {
+        fontSize: scale(11),
+        fontWeight: "700",
+        color: "#9CA3AF",
+        textTransform: "uppercase",
+        letterSpacing: 0.5,
+    },
+    stationName: {
+        fontSize: scale(15),
+        fontWeight: "700",
+        color: "#2B1B00",
+        marginTop: 2,
+    },
+
+    // ── Coupon / points info ──
+    couponBox: {
+        alignSelf: "stretch",
+        alignItems: "center",
+        marginTop: scale(12),
+        paddingVertical: scale(12),
+        paddingHorizontal: scale(12),
+        backgroundColor: "#FFF",
+        borderRadius: scale(12),
+        borderWidth: 1.5,
+        borderStyle: "dashed",
+        borderColor: "#E0B820",
+    },
+    couponLabel: {
+        fontSize: scale(11),
+        fontWeight: "700",
+        color: "#8A6D00",
+        letterSpacing: 1,
+    },
+    couponCode: {
+        fontSize: scale(26),
+        fontWeight: "900",
+        color: "#2B1B00",
+        letterSpacing: 3,
+        marginTop: 4,
+    },
+    couponHint: {
+        fontSize: scale(12),
+        color: "#666",
+        marginTop: 6,
+        textAlign: "center",
+    },
+    pointsInfo: { alignItems: "center", marginTop: scale(8) },
+    pointsInfoText: { fontSize: scale(14), fontWeight: "700", color: "#2B1B00" },
+    pointsInfoSub: { fontSize: scale(12), color: "#666", marginTop: 2 },
 
     // ── Result ──
     resultCard: {
