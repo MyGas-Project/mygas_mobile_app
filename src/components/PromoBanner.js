@@ -108,7 +108,7 @@ export default function PromoBanner({ campaigns = [], onClaim, onViewAll }) {
                   {isClaiming ? (
                     <ActivityIndicator size="small" color="#F5D45E" />
                   ) : (
-                    <Text style={styles.claimButtonText}>{canClaim ? "Claim" : "Claimed"}</Text>
+                    <Text style={styles.claimButtonText}>View</Text>
                   )}
                 </TouchableOpacity>
               </LinearGradient>
