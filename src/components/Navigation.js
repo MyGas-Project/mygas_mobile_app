@@ -29,6 +29,7 @@ import GuestRedemptionScreen from "../screens/guest/GuestRedemptionScreen";
 import AgreementScreen from "../screens/AgreementScreen";
 import PhoneLogin from "../screens/auth/PhoneLogin";
 import NewsDetailScreen from "../screens/dashboard/NewsDetailScreen";
+import MyRewardsScreen from "../screens/dashboard/MyRewardsScreen";
 import QRCustomer from "../screens/QRCustomer";
 import UpdateModal from "./UpdateModal";
 import DeviceInfo from "react-native-device-info";
@@ -164,6 +165,11 @@ export default function Navigation() {
             <Stack.Screen
               name="NewsDetailScreen"
               component={NewsDetailScreen}
+              options={{ headerShown: false }}
+            />
+            <Stack.Screen
+              name="MyRewards"
+              component={MyRewardsScreen}
               options={{ headerShown: false }}
             />
           </>

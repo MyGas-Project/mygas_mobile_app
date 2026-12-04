@@ -11,6 +11,7 @@ export const ProfileHome = ({
   onEditProfile,
   onSettings,
   onChangePassword,
+  onViewRewards,
 }) => {
   const { logout } = useContext(AuthContext);
   const initials =
@@ -168,6 +169,25 @@ export const ProfileHome = ({
             <View style={styles.menuContent}>
               <Text style={styles.menuTitle}>Loyalty Program</Text>
               <Text style={styles.menuSubtitle}>Motorista Card</Text>
+            </View>
+            <View style={styles.menuChevron}>
+              <Ionicons name="chevron-forward" size={wp(4.5)} color="#9CA3AF" />
+            </View>
+          </TouchableOpacity>
+
+          <View style={styles.menuDivider} />
+
+          <TouchableOpacity
+            style={styles.menuItem}
+            activeOpacity={0.7}
+            onPress={onViewRewards}
+          >
+            <View style={[styles.menuIcon, { backgroundColor: "#FFF6D6" }]}>
+              <Ionicons name="gift-outline" size={wp(5)} color="#E0B820" />
+            </View>
+            <View style={styles.menuContent}>
+              <Text style={styles.menuTitle}>View Rewards</Text>
+              <Text style={styles.menuSubtitle}>Your claimed promo rewards</Text>
             </View>
             <View style={styles.menuChevron}>
               <Ionicons name="chevron-forward" size={wp(4.5)} color="#9CA3AF" />

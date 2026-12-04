@@ -137,6 +137,7 @@ const ProfileScreen = () => {
             onEditProfile={() => setView("details")}
             onSettings={() => setView("settings")}
             onChangePassword={() => setView("password")}
+            onViewRewards={() => navigation.navigate("MyRewards")}
           />
         );
     }

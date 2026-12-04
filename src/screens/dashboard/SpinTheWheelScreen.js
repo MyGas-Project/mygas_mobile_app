@@ -13,11 +13,13 @@ import {
     Alert,
 } from "react-native";
 import Svg, { G, Path, Circle, Polygon, Rect, Text as SvgText } from "react-native-svg";
-import { Ionicons } from "@expo/vector-icons";
+import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { AuthContext } from "../../context/AuthContext";
 import { PointsDetailContext } from "../../context/PointsDetails";
 import { BASE_URL, processResponse } from "../../config";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import ConfettiCannon from "react-native-confetti-cannon";
 import SpecificStation from "./redemption/SpecificStation";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
@@ -31,7 +33,7 @@ const scale = (size) => {
 };
 
 // Where the "View Reward" button goes.
-const VIEW_REWARD_ROUTE = "Redemption";
+const VIEW_REWARD_ROUTE = "MyRewards";
 
 // ─── Wheel geometry ───────────────────────────────────────────────────────
 const SIZE = 300; // SVG viewBox
@@ -64,19 +66,6 @@ const BULB_POSITIONS = Array.from({ length: BULBS }, (_, i) => {
     };
 });
 
-const CONFETTI = [
-    { top: "4%", left: "5%", w: 12, h: 5, rot: "35deg", color: "#E02424" },
-    { top: "14%", left: "1%", w: 12, h: 5, rot: "-30deg", color: "#F5A623" },
-    { top: "32%", left: "4%", w: 10, h: 5, rot: "20deg", color: "#F5D45E" },
-    { top: "58%", left: "1%", w: 10, h: 5, rot: "-20deg", color: "#F5A623" },
-    { top: "82%", left: "5%", w: 12, h: 5, rot: "40deg", color: "#E02424" },
-    { top: "2%", left: "92%", w: 10, h: 5, rot: "-40deg", color: "#E02424" },
-    { top: "12%", left: "95%", w: 12, h: 5, rot: "30deg", color: "#F5D45E" },
-    { top: "36%", left: "94%", w: 10, h: 5, rot: "-25deg", color: "#F5A623" },
-    { top: "60%", left: "96%", w: 12, h: 5, rot: "25deg", color: "#E02424" },
-    { top: "84%", left: "92%", w: 10, h: 5, rot: "-35deg", color: "#F5D45E" },
-];
-
 const polar = (angleDeg, radius) => {
     const rad = (angleDeg * Math.PI) / 180;
     return [CX + radius * Math.cos(rad), CY + radius * Math.sin(rad)];
@@ -90,7 +79,7 @@ function textColorFor(hex) {
     const r = (n >> 16) & 255;
     const g = (n >> 8) & 255;
     const b = n & 255;
-    return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.6 ? "#111827" : "#FFFFFF";
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5 ? "#111827" : "#FFFFFF";
 }
 
 function GiftGlyph({ cx, cy, color }) {
@@ -112,6 +101,66 @@ function normalizeSegments(raw) {
         label: String(s?.label ?? s?.name ?? "").trim() || `Prize ${i + 1}`,
         color: s?.color || FALLBACK_COLORS[i % FALLBACK_COLORS.length],
     }));
+}
+
+// One slice per prize (no repetition).
+function buildSlices(segments) {
+    return segments.map((s, i) => ({ ...s, key: `${s.id}-0`, sourceIndex: i }));
+}
+
+// Word-wrap a label into at most `maxLines` lines of `maxChars` characters.
+function wrapLabel(label, maxChars, maxLines = 2) {
+    const lines = [];
+    let cur = "";
+    label.split(/\s+/).forEach((word) => {
+        const next = cur ? `${cur} ${word}` : word;
+        if (next.length <= maxChars) cur = next;
+        else {
+            if (cur) lines.push(cur);
+            cur = word;
+        }
+    });
+    if (cur) lines.push(cur);
+
+    const out = lines.slice(0, maxLines).map((l) =>
+        l.length > maxChars ? `${l.slice(0, maxChars - 1)}…` : l
+    );
+    if (lines.length > maxLines) out[maxLines - 1] = `${out[maxLines - 1].replace(/…$/, "")}…`;
+    return out;
+}
+
+function PartyIcon() {
+    const pop = useRef(new Animated.Value(0)).current;
+    const wiggle = useRef(new Animated.Value(0)).current;
+
+    useEffect(() => {
+        Animated.spring(pop, {
+            toValue: 1,
+            friction: 4,
+            tension: 90,
+            useNativeDriver: true,
+        }).start();
+
+        const ease = Easing.inOut(Easing.quad);
+        const loop = Animated.loop(
+            Animated.sequence([
+                Animated.timing(wiggle, { toValue: 1, duration: 350, easing: ease, useNativeDriver: true }),
+                Animated.timing(wiggle, { toValue: -1, duration: 700, easing: ease, useNativeDriver: true }),
+                Animated.timing(wiggle, { toValue: 0, duration: 350, easing: ease, useNativeDriver: true }),
+                Animated.delay(900),
+            ])
+        );
+        loop.start();
+        return () => loop.stop();
+    }, []);
+
+    const rotate = wiggle.interpolate({ inputRange: [-1, 1], outputRange: ["-14deg", "14deg"] });
+
+    return (
+        <Animated.View style={[styles.resultIconCircle, { transform: [{ scale: pop }, { rotate }] }]}>
+            <MaterialCommunityIcons name="party-popper" size={scale(28)} color="#E0B820" />
+        </Animated.View>
+    );
 }
 
 async function requestSpin(campaign, token, stationId) {
@@ -159,7 +208,8 @@ export default function SpinTheWheelScreen({ navigation, route }) {
     const { refreshPoints } = useContext(PointsDetailContext);
     const campaign = route.params?.campaign ?? null;
     const segments = useMemo(() => normalizeSegments(campaign?.segments), [campaign]);
-    const n = segments.length;
+    const slices = useMemo(() => buildSlices(segments), [segments]);
+    const n = slices.length;
     const step = n > 0 ? 360 / n : 0;
 
     const fontSize = n <= 4 ? 14 : n <= 6 ? 12 : n <= 8 ? 11 : n <= 12 ? 9 : 8;
@@ -175,25 +225,46 @@ export default function SpinTheWheelScreen({ navigation, route }) {
     const [spinResult, setSpinResult] = useState(null);
     const [station, setStation] = useState(null);
     const [showStationModal, setShowStationModal] = useState(false);
+    const [winnerIdx, setWinnerIdx] = useState(-1); // index into `segments`, -1 if unknown
+    const [remaining, setRemaining] = useState(campaign?.remaining_claims ?? 0);
 
     const rotation = useRef(new Animated.Value(0)).current;
     const rotationRef = useRef(0);
-    const confetti = useRef(new Animated.Value(0)).current;
+    const scrollRef = useRef(null);
 
     const rotate = rotation.interpolate({
         inputRange: [0, 360],
         outputRange: ["0deg", "360deg"],
     });
-    const confettiScale = confetti.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] });
 
-    const remaining = campaign?.remaining_claims ?? 0;
     const canSpin = remaining > 0 && n > 0 && !hasSpun;
-    const spinsLabel = remaining <= 0 ? "No spins left" : remaining === 1 ? "One spin available" : `${remaining} spins available`;
+    const spinsLabel =
+        remaining <= 0 ? "No spins left"
+            : remaining >= 1000 ? "Unlimited spins"
+                : remaining === 1 ? "1 spin left"
+                    : `${remaining} spins left`;
 
-    // Step 1: ask for a station as soon as the screen opens
     useEffect(() => {
-        if (canSpin) setShowStationModal(true);
+        if (!canSpin) return;
+        (async () => {
+            try {
+                const cached = await AsyncStorage.getItem("stationSelected");
+                if (cached) {
+                    setStation(JSON.parse(cached));
+                    return;
+                }
+            } catch (e) {
+                console.log("Station cache error:", e);
+            }
+            setShowStationModal(true);
+        })();
     }, []);
+
+    useEffect(() => {
+        if (!spinning) return;
+        const unsubscribe = navigation.addListener("beforeRemove", (e) => e.preventDefault());
+        return unsubscribe;
+    }, [navigation, spinning]);
 
     const handleStationConfirm = ({ station: picked }) => {
         setStation(picked);
@@ -204,7 +275,15 @@ export default function SpinTheWheelScreen({ navigation, route }) {
     const isPointsReward = actualReward?.type === "points";
     const couponCode = !isPointsReward ? spinResult?.coupon?.code : null;
 
-    
+    const handleSpinAgain = () => {
+        setHasSpun(false);
+        setWinner(null);
+        setWinnerIdx(-1);
+        setSpinResult(null);
+        scrollRef.current?.scrollTo({ y: 0, animated: true });
+    };
+
+
 
     const spinTo = (index) =>
         new Promise((resolve) => {
@@ -241,9 +320,18 @@ export default function SpinTheWheelScreen({ navigation, route }) {
             const result = await requestSpin(campaign, userInfo?.token, station.id);
             const reward = result?.reward;
 
-            // Animation only: land on the matching slice, or any slice if none matches.
-            const index = findWinnerIndex(segments, result);
-            await spinTo(index >= 0 ? index : Math.floor(Math.random() * n));
+            // Animation only: land on one of the slices for the matching prize, or any slice if none matches.
+            const sourceIndex = findWinnerIndex(segments, result);
+            let sliceIndex = Math.floor(Math.random() * n);
+            if (sourceIndex >= 0) {
+                const candidates = slices.reduce(
+                    (acc, sl, i) => (sl.sourceIndex === sourceIndex ? [...acc, i] : acc),
+                    []
+                );
+                sliceIndex = candidates[Math.floor(Math.random() * candidates.length)];
+            }
+            await spinTo(sliceIndex);
+            setWinnerIdx(sourceIndex);
 
             // What's displayed comes from the backend response.
             setWinner({
@@ -252,8 +340,9 @@ export default function SpinTheWheelScreen({ navigation, route }) {
             });
             setSpinResult(result);
             setHasSpun(true);
+            setRemaining((r) => Math.max(r - 1, 0));
             refreshPoints?.();
-            Animated.spring(confetti, { toValue: 1, friction: 6, useNativeDriver: true }).start();
+            setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 800);
         } catch (error) {
             console.error("Spin error:", error);
             Alert.alert("Spin failed", error?.message || "Request failed");
@@ -281,7 +370,7 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                     <View style={styles.bgCircleBottom} />
                 </View>
 
-                <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+                <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
                     {/* Title */}
                     <View style={styles.headerSection}>
                         <Text style={styles.sectionTitle} numberOfLines={2}>
@@ -300,30 +389,39 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                             <Text style={styles.emptySubtext}>No prizes have been set up.</Text>
                         </View>
                     ) : (
-                            <>
-                                {/* Selected station */}
-                                <TouchableOpacity
-                                    style={styles.stationCard}
-                                    activeOpacity={0.8}
-                                    disabled={spinning || hasSpun}
-                                    onPress={() => setShowStationModal(true)}
-                                >
-                                    <View style={[styles.stationIcon, station && styles.stationIconActive]}>
-                                        <Ionicons name="location" size={scale(20)} color={station ? "#E0B820" : "#9CA3AF"} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={styles.stationLabel}>Claim at station</Text>
-                                        <Text style={styles.stationName} numberOfLines={1}>
-                                            {station ? station.station_name : "Tap to select a station"}
-                                        </Text>
-                                    </View>
-                                    {!hasSpun && (
-                                        <Ionicons name="chevron-forward" size={scale(18)} color="#9CA3AF" />
-                                    )}
-                                </TouchableOpacity>
+                        <>
+                            {/* Selected station */}
+                            <TouchableOpacity
+                                style={styles.stationCard}
+                                activeOpacity={0.8}
+                                disabled={spinning || hasSpun}
+                                onPress={() => setShowStationModal(true)}
+                            >
+                                <View style={[styles.stationIcon, station && styles.stationIconActive]}>
+                                    <Ionicons name="location" size={scale(20)} color={station ? "#E0B820" : "#9CA3AF"} />
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={styles.stationLabel}>Claim at station</Text>
+                                    <Text style={styles.stationName} numberOfLines={1}>
+                                        {station ? station.station_name : "Tap to select a station"}
+                                    </Text>
+                                </View>
+                                <Ionicons
+                                    name={hasSpun ? "lock-closed" : "chevron-forward"}
+                                    size={scale(18)}
+                                    color="#9CA3AF"
+                                />
+                            </TouchableOpacity>
+                            {!hasSpun && (
+                                <Text style={styles.stationHint}>
+                                    {station
+                                        ? "Your prize will be claimable at this station."
+                                        : "Pick a station before you spin."}
+                                </Text>
+                            )}
 
-                                {/* Wheel */}
-                                <View style={styles.wheelArea}>
+                            {/* Wheel */}
+                            <View style={styles.wheelArea}>
                                 <View style={styles.wheelOuter}>
                                     {/* Gold rim */}
                                     <LinearGradient
@@ -340,17 +438,17 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                                     {/* Rotating wheel */}
                                     <Animated.View style={{ width: WHEEL_SIZE, height: WHEEL_SIZE, transform: [{ rotate }] }}>
                                         <Svg width={WHEEL_SIZE} height={WHEEL_SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`}>
-                                            {segments.map((s, i) => {
+                                            {slices.map((s, i) => {
                                                 const mid = -90 + i * step; // slice 0 is centred on 12 o'clock
                                                 const start = mid - step / 2;
                                                 const end = mid + step / 2;
                                                 const [x1, y1] = polar(start, R);
                                                 const [x2, y2] = polar(end, R);
                                                 const textColor = textColorFor(s.color);
-                                                const label =
-                                                    s.label.length > maxLabelChars
-                                                        ? `${s.label.slice(0, maxLabelChars - 1)}…`
-                                                        : s.label;
+                                                const lines = wrapLabel(s.label, maxLabelChars);
+                                                const lineH = fontSize * 1.15;
+                                                const lineOffset = (li) => (li - (lines.length - 1) / 2) * lineH;
+                                                const dimmed = hasSpun && winnerIdx >= 0 && s.sourceIndex !== winnerIdx;
 
                                                 const rad = (mid * Math.PI) / 180;
                                                 const lower = Math.sin(rad) > 0.01; // lower half: flip so text stays upright
@@ -358,7 +456,7 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                                                 const textY = (lower ? CY + TEXT_R : CY - TEXT_R) + fontSize * 0.35;
 
                                                 return (
-                                                    <G key={String(s.id)}>
+                                                    <G key={s.key} opacity={dimmed ? 0.35 : 1}>
                                                         {n === 1 ? (
                                                             <Circle cx={CX} cy={CY} r={R} fill={s.color} stroke="#FFFFFF" strokeWidth="2" />
                                                         ) : (
@@ -372,30 +470,35 @@ export default function SpinTheWheelScreen({ navigation, route }) {
 
                                                         {tangential ? (
                                                             <G rotation={lower ? mid - 90 : mid + 90} origin={`${CX}, ${CY}`}>
-                                                                {/* <GiftGlyph cx={CX} cy={textY - fontSize - 6} color={textColor} /> */}
-                                                                <SvgText
-                                                                    x={CX}
-                                                                    y={textY}
-                                                                    textAnchor="middle"
-                                                                    fontSize={fontSize}
-                                                                    fontWeight="700"
-                                                                    fill={textColor}
-                                                                >
-                                                                    {label}
-                                                                </SvgText>
+                                                                {lines.map((line, li) => (
+                                                                    <SvgText
+                                                                        key={li}
+                                                                        x={CX}
+                                                                        y={textY + lineOffset(li)}
+                                                                        textAnchor="middle"
+                                                                        fontSize={fontSize}
+                                                                        fontWeight="700"
+                                                                        fill={textColor}
+                                                                    >
+                                                                        {line}
+                                                                    </SvgText>
+                                                                ))}
                                                             </G>
                                                         ) : (
                                                             <G rotation={flip ? mid + 180 : mid} origin={`${CX}, ${CY}`}>
-                                                                <SvgText
-                                                                    x={flip ? CX - (R - LABEL_INSET) : CX + (R - LABEL_INSET)}
-                                                                    y={CY + fontSize * 0.35}
-                                                                    textAnchor={flip ? "start" : "end"}
-                                                                    fontSize={fontSize}
-                                                                    fontWeight="700"
-                                                                    fill={textColor}
-                                                                >
-                                                                    {label}
-                                                                </SvgText>
+                                                                {lines.map((line, li) => (
+                                                                    <SvgText
+                                                                        key={li}
+                                                                        x={flip ? CX - (R - LABEL_INSET) : CX + (R - LABEL_INSET)}
+                                                                        y={CY + fontSize * 0.35 + lineOffset(li)}
+                                                                        textAnchor={flip ? "start" : "end"}
+                                                                        fontSize={fontSize}
+                                                                        fontWeight="700"
+                                                                        fill={textColor}
+                                                                    >
+                                                                        {line}
+                                                                    </SvgText>
+                                                                ))}
                                                             </G>
                                                         )}
                                                     </G>
@@ -413,7 +516,9 @@ export default function SpinTheWheelScreen({ navigation, route }) {
 
                                     {/* Centre SPIN button */}
                                     <TouchableOpacity
-                                        style={[styles.hub, !canSpin && styles.hubDisabled]}
+                                        style={[styles.hub, !canSpin && !hasSpun && styles.hubDisabled]}
+                                        accessibilityRole="button"
+                                        accessibilityLabel="Spin the wheel"
                                         onPress={handleSpin}
                                         disabled={!canSpin || spinning}
                                         activeOpacity={0.85}
@@ -421,6 +526,8 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                                         <LinearGradient colors={["#FFE27A", "#E0B820"]} style={styles.hubInner}>
                                             {spinning ? (
                                                 <ActivityIndicator size="small" color="#CC0400" />
+                                            ) : hasSpun ? (
+                                                <Ionicons name="checkmark" size={scale(32)} color="#CC0400" />
                                             ) : (
                                                 <>
                                                     <Svg width={22} height={9} viewBox="0 0 22 9">
@@ -432,82 +539,68 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                                         </LinearGradient>
                                     </TouchableOpacity>
                                 </View>
-
-                                {/* Confetti (after a win) */}
-                                <Animated.View
-                                    pointerEvents="none"
-                                    style={[
-                                        StyleSheet.absoluteFill,
-                                        { opacity: confetti, transform: [{ scale: confettiScale }] },
-                                    ]}
-                                >
-                                    {CONFETTI.map((c, i) => (
-                                        <View
-                                            key={i}
-                                            style={{
-                                                position: "absolute",
-                                                top: c.top,
-                                                left: c.left,
-                                                width: c.w,
-                                                height: c.h,
-                                                backgroundColor: c.color,
-                                                transform: [{ rotate: c.rot }],
-                                            }}
-                                        />
-                                    ))}
-                                </Animated.View>
                             </View>
 
                             {hasSpun && winner ? (
                                 <>
                                     {/* Result */}
                                     <View style={styles.resultCard}>
-                                        <Text style={styles.resultEmoji}>🎉</Text>
+                                            <PartyIcon />
                                         <View style={styles.resultRow}>
                                             <View style={styles.resultLine} />
                                             <Text style={styles.resultLabel}>You won</Text>
                                             <View style={styles.resultLine} />
                                         </View>
-                                            <Text style={styles.resultPrize} numberOfLines={2}>
-                                                {winner.label}
-                                            </Text>
+                                        <Text style={styles.resultPrize} numberOfLines={2}>
+                                            {winner.label}
+                                        </Text>
 
-                                            {isPointsReward ? (
-                                                <View style={styles.pointsInfo}>
-                                                    <Text style={styles.pointsInfoText}>
-                                                        +{actualReward.amount} points added to your account
+                                        {isPointsReward ? (
+                                            <View style={styles.pointsInfo}>
+                                                <Text style={styles.pointsInfoText}>
+                                                    +{actualReward.amount} points added to your account
+                                                </Text>
+                                                {actualReward.newBalance != null && (
+                                                    <Text style={styles.pointsInfoSub}>
+                                                        New balance: {Number(actualReward.newBalance).toLocaleString()} pts
                                                     </Text>
-                                                    {actualReward.newBalance != null && (
-                                                        <Text style={styles.pointsInfoSub}>
-                                                            New balance: {Number(actualReward.newBalance).toLocaleString()} pts
-                                                        </Text>
-                                                    )}
-                                                </View>
-                                            ) : couponCode ? (
-                                                <View style={styles.couponBox}>
-                                                    <Text style={styles.couponLabel}>COUPON CODE</Text>
-                                                    <Text style={styles.couponCode} selectable>{couponCode}</Text>
-                                                    {station && (
-                                                        <Text style={styles.couponHint} numberOfLines={2}>
-                                                            Present this code at {station.station_name}
-                                                        </Text>
-                                                    )}
-                                                </View>
-                                            ) : null}
-                                        </View>
+                                                )}
+                                            </View>
+                                        ) : couponCode ? (
+                                            <View style={styles.couponBox}>
+                                                <Text style={styles.couponLabel}>COUPON CODE</Text>
+                                                <Text style={styles.couponCode} selectable>{couponCode}</Text>
+                                                {station && (
+                                                    <Text style={styles.couponHint} numberOfLines={2}>
+                                                        Present this code at {station.station_name}
+                                                    </Text>
+                                                )}
+                                            </View>
+                                        ) : null}
+                                    </View>
 
                                     <View style={styles.actionWrap}>
-                                        <TouchableOpacity activeOpacity={0.85} onPress={handleViewReward} style={styles.ctaWrap}>
+                                        <TouchableOpacity
+                                            activeOpacity={0.85}
+                                            onPress={isPointsReward ? () => navigation.goBack() : handleViewReward}
+                                            style={styles.ctaWrap}
+                                        >
                                             <LinearGradient
                                                 colors={["#5A4300", "#3A2E00"]}
                                                 start={{ x: 0, y: 0 }}
                                                 end={{ x: 1, y: 1 }}
                                                 style={styles.cta}
                                             >
-                                                <Text style={styles.ctaText}>View Reward</Text>
+                                                <Text style={styles.ctaText}>{isPointsReward ? "Done" : "View Reward"}</Text>
                                                 <Ionicons name="chevron-forward" size={scale(20)} color="#FFF" style={styles.ctaChevron} />
                                             </LinearGradient>
                                         </TouchableOpacity>
+
+                                        {remaining > 0 && (
+                                            <TouchableOpacity onPress={handleSpinAgain} style={styles.secondaryBtn} activeOpacity={0.7}>
+                                                <Text style={styles.secondaryBtnText}>Spin again · {spinsLabel}</Text>
+                                            </TouchableOpacity>
+                                        )}
                                     </View>
                                 </>
                             ) : (
@@ -525,10 +618,13 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                                             style={styles.cta}
                                         >
                                             {spinning ? (
-                                                <ActivityIndicator size="small" color="#F5D45E" />
+                                                <>
+                                                    <ActivityIndicator size="small" color="#F5D45E" />
+                                                    <Text style={[styles.ctaText, { marginLeft: 10 }]}>SPINNING…</Text>
+                                                </>
                                             ) : (
                                                 <>
-                                                                <Text style={styles.ctaText}>{station ? "SPIN NOW" : "SELECT STATION"}</Text>
+                                                    <Text style={styles.ctaText}>{station ? "SPIN NOW" : "SELECT STATION"}</Text>
                                                     <Ionicons name="chevron-forward" size={scale(20)} color="#FFF" style={styles.ctaChevron} />
                                                 </>
                                             )}
@@ -539,12 +635,38 @@ export default function SpinTheWheelScreen({ navigation, route }) {
                                         <Ionicons name="time-outline" size={scale(16)} color="#666" />
                                         <Text style={styles.hintText}>{spinsLabel}</Text>
                                     </View>
+
+                                    <View style={styles.legend}>
+                                        <Text style={styles.legendTitle}>What you can win</Text>
+                                        <View style={styles.legendWrap}>
+                                            {segments.map((sg) => (
+                                                <View key={String(sg.id)} style={styles.legendChip}>
+                                                    <View style={[styles.legendDot, { backgroundColor: sg.color }]} />
+                                                    <Text style={styles.legendText} numberOfLines={1}>{sg.label}</Text>
+                                                </View>
+                                            ))}
+                                        </View>
+                                    </View>
                                 </View>
                             )}
                         </>
                     )}
                 </ScrollView>
             </View>
+
+            {/* Confetti covers the whole screen, not just the wheel */}
+            {hasSpun && (
+                <View style={styles.confettiLayer} pointerEvents="none">
+                    <ConfettiCannon
+                        count={120}
+                        origin={{ x: SCREEN_WIDTH / 2, y: -20 }}
+                        explosionSpeed={80}
+                        fallSpeed={2500}
+                        fadeOut
+                        autoStart
+                    />
+                </View>
+            )}
 
             <SpecificStation
                 visible={showStationModal}
@@ -789,8 +911,15 @@ const styles = StyleSheet.create({
         borderWidth: 2,
         borderColor: "#E0B820",
     },
-    resultEmoji: {
-        fontSize: scale(26),
+    resultIconCircle: {
+        width: scale(52),
+        height: scale(52),
+        borderRadius: scale(26),
+        backgroundColor: "#FFF6D6",
+        borderWidth: 1.5,
+        borderColor: "rgba(224,184,32,0.35)",
+        alignItems: "center",
+        justifyContent: "center",
     },
     resultRow: {
         flexDirection: "row",
@@ -864,6 +993,44 @@ const styles = StyleSheet.create({
         fontSize: scale(14),
         color: "#555",
     },
+
+    confettiLayer: {
+        ...StyleSheet.absoluteFillObject,
+        zIndex: 20,
+        elevation: 20,
+    },
+    stationHint: {
+        marginHorizontal: scale(24),
+        marginTop: scale(8),
+        fontSize: scale(12),
+        color: "#777",
+    },
+    secondaryBtn: { alignItems: "center", paddingVertical: scale(14) },
+    secondaryBtnText: { fontSize: scale(14), fontWeight: "700", color: "#8A6D00" },
+    legend: { marginTop: scale(20) },
+    legendTitle: {
+        fontSize: scale(12),
+        fontWeight: "700",
+        color: "#9CA3AF",
+        textTransform: "uppercase",
+        letterSpacing: 0.5,
+        marginBottom: scale(8),
+    },
+    legendWrap: { flexDirection: "row", flexWrap: "wrap", gap: scale(8) },
+    legendChip: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        backgroundColor: "#FFF",
+        borderRadius: scale(20),
+        borderWidth: 1,
+        borderColor: "#F6EFD2",
+        paddingHorizontal: scale(10),
+        paddingVertical: scale(6),
+        maxWidth: "100%",
+    },
+    legendDot: { width: 10, height: 10, borderRadius: 5 },
+    legendText: { fontSize: scale(12), color: "#2B1B00", fontWeight: "600", flexShrink: 1 },
 
     emptyState: {
         alignItems: "center",
